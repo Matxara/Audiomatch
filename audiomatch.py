@@ -91,15 +91,21 @@ def cargar_dataset():
 # ----------------------------------------------------------------------
 # Entradas del usuario
 # ----------------------------------------------------------------------
+def leer_indices(texto, cantidad):
+    """Convierte '1,4' en posiciones desde 0. Devuelve None si la entrada no es válida."""
+    try:
+        idx = sorted({int(x) - 1 for x in texto.replace(" ", "").split(",") if x})
+    except ValueError:
+        return None
+    return idx if idx and all(0 <= i < cantidad for i in idx) else None
+
+
 def pedir_indices(texto, cantidad):
     """Pide números separados por coma (ej: 1,4) y devuelve posiciones desde 0."""
     while True:
-        try:
-            idx = sorted({int(x) - 1 for x in input(texto).replace(" ", "").split(",") if x})
-            if idx and all(0 <= i < cantidad for i in idx):
-                return idx
-        except ValueError:
-            pass
+        idx = leer_indices(input(texto), cantidad)
+        if idx is not None:
+            return idx
         print("  Entrada no válida. Usa números de la lista separados por coma (ej: 1,4).")
 
 
@@ -111,25 +117,51 @@ def buscar_y_agregar(ds, mis):
     if not texto:
         return
     patron = sin_tildes(pd.Series([texto])).iloc[0]
-    res = ds[ds["busqueda"].str.contains(patron, regex=False)].drop_duplicates("clave").head(15)
+    res = ds[ds["busqueda"].str.contains(patron, regex=False)].drop_duplicates("clave")
     if res.empty:
         print("  No se encontraron canciones.")
         return
 
-    print("\nResultados:")
-    for n, (_, r) in enumerate(res.iterrows(), start=1):
-        print(f"  {n:>2}. {r['nombre']}")
-    elegidas = pedir_indices("Números a agregar a tus canciones (ej: 1,3): ", len(res))
-
+    por_pagina = 10
+    total = len(res)
+    paginas = (total + por_pagina - 1) // por_pagina
+    pagina = 0
     claves = {ds["clave"][i] for i in mis}
-    for pos in elegidas:
-        idx = res.index[pos]
-        if ds["clave"][idx] in claves:
-            print(f"  Ya estaba: {ds['nombre'][idx]}")
+
+    while True:
+        inicio = pagina * por_pagina
+        print(f"\nResultados {inicio + 1} a {min(inicio + por_pagina, total)} de {total} "
+              f"(página {pagina + 1} de {paginas}):")
+        for n in range(inicio, min(inicio + por_pagina, total)):
+            print(f"  {n + 1:>3}. {ds['nombre'][res.index[n]]}")
+
+        orden = input("Números a agregar (ej: 11,12) | S = siguiente | A = anterior | "
+                      "Enter = terminar: ").strip().lower()
+        if orden == "":
+            return
+        if orden == "s":
+            if pagina + 1 < paginas:
+                pagina += 1
+            else:
+                print("  Ya estás en la última página.")
+        elif orden == "a":
+            if pagina > 0:
+                pagina -= 1
+            else:
+                print("  Ya estás en la primera página.")
         else:
-            mis.append(idx)
-            claves.add(ds["clave"][idx])
-            print(f"  Agregada: {ds['nombre'][idx]}")
+            elegidas = leer_indices(orden, total)
+            if elegidas is None:
+                print(f"  Entrada no válida. Usa números entre 1 y {total}, separados por coma.")
+                continue
+            for pos in elegidas:
+                idx = res.index[pos]
+                if ds["clave"][idx] in claves:
+                    print(f"  Ya estaba: {ds['nombre'][idx]}")
+                else:
+                    mis.append(idx)
+                    claves.add(ds["clave"][idx])
+                    print(f"  Agregada: {ds['nombre'][idx]}")
 
 
 def ver_mis_canciones(ds, mis):
