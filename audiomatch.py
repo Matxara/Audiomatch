@@ -1,18 +1,3 @@
-"""
-AudioMatch - Recomendador de canciones con vectores y similitud del coseno
-Proyecto: Funciones y Matrices (MTFM01)
-
-Usa SOLO las canciones del archivo "dataset.csv" (dataset de Spotify).
-
-Instalación (Git Bash):   py -m pip install -r requirements.txt
-Ejecución:                py audiomatch.py
-
-Necesitas el archivo dataset.csv en la misma carpeta que este programa:
-  1) Entra a https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset
-  2) Pestaña "Files and versions" -> descarga el archivo CSV
-  3) Guárdalo junto a este programa con el nombre dataset.csv
-"""
-
 import sys
 import unicodedata
 from pathlib import Path
@@ -65,7 +50,23 @@ def cargar_dataset():
     print("Cargando dataset...")
     necesarias = ["track_name", "artists"] + list(COLUMNAS_SPOTIFY)
     usar = necesarias + ["track_genre"]
-    ds = pd.read_csv(ARCHIVO_DATASET, usecols=lambda c: c in usar)
+    ds = None
+    for codificacion in ("utf-8", "latin-1"):               # prueba otra codificación si falla
+        try:
+            ds = pd.read_csv(ARCHIVO_DATASET, usecols=lambda c: c in usar, encoding=codificacion)
+            break
+        except UnicodeDecodeError:
+            continue
+        except pd.errors.EmptyDataError:
+            sys.exit("Error: el archivo dataset.csv está vacío.")
+        except pd.errors.ParserError as e:
+            sys.exit(f"Error: dataset.csv no tiene formato CSV válido ({e}).")
+        except PermissionError:
+            sys.exit("Error: no hay permiso para leer dataset.csv (¿está abierto en otro programa?).")
+        except OSError as e:
+            sys.exit(f"Error al abrir dataset.csv: {e}")
+    if ds is None:
+        sys.exit("Error: no se pudo leer dataset.csv (codificación desconocida).")
 
     faltan = [c for c in necesarias if c not in ds.columns]
     if faltan:
@@ -73,8 +74,15 @@ def cargar_dataset():
     if "track_genre" not in ds.columns:
         ds["track_genre"] = ""
 
+    for col in COLUMNAS_SPOTIFY:
+        ds[col] = pd.to_numeric(ds[col], errors="coerce")   # texto raro -> NaN
     ds = ds.dropna(subset=necesarias).rename(columns=COLUMNAS_SPOTIFY)
-    ds = ds[ds["tempo"] > 0].reset_index(drop=True)        # tempo 0 = dato inválido
+    ds = ds[ds["tempo"] > 0]                                # tempo 0 = dato inválido
+    for col in ["energia", "acustica", "saltabilidad", "valencia"]:
+        ds = ds[ds[col].between(0, 1)]                      # deben estar entre 0 y 1
+    ds = ds.reset_index(drop=True)
+    if ds.empty:
+        sys.exit("Error: el dataset no tiene canciones válidas después de la limpieza.")
     ds["artists"] = ds["artists"].astype(str).str.replace(";", ", ", regex=False)
     ds["nombre"] = ds["track_name"].astype(str) + " - " + ds["artists"]
     ds["clave"] = ds["nombre"].str.lower()                 # identifica una canción
@@ -88,9 +96,6 @@ def cargar_dataset():
     return ds, matriz
 
 
-# ----------------------------------------------------------------------
-# Entradas del usuario
-# ----------------------------------------------------------------------
 def leer_indices(texto, cantidad):
     """Convierte '1,4' en posiciones desde 0. Devuelve None si la entrada no es válida."""
     try:
@@ -109,12 +114,15 @@ def pedir_indices(texto, cantidad):
         print("  Entrada no válida. Usa números de la lista separados por coma (ej: 1,4).")
 
 
-# ----------------------------------------------------------------------
-# Mis canciones (las que le gustan al usuario)
-# ----------------------------------------------------------------------
 def buscar_y_agregar(ds, mis):
-    texto = input("\nEscribe parte del nombre de la canción o del artista: ").strip()
+    texto = input("\nEscribe parte del nombre de la canción o del artista (Enter = volver): ").strip()
     if not texto:
+        return
+    if len(texto) < 2:
+        print("  Escribe al menos 2 caracteres para buscar.")
+        return
+    if len(texto) > 60:
+        print("  El texto es demasiado largo (máximo 60 caracteres).")
         return
     patron = sin_tildes(pd.Series([texto])).iloc[0]
     res = ds[ds["busqueda"].str.contains(patron, regex=False)].drop_duplicates("clave")
@@ -183,14 +191,15 @@ def quitar(ds, mis):
         print(f"  Quitada: {ds['nombre'][mis[pos]]}")
         del mis[pos]
 
-
-# ----------------------------------------------------------------------
-# Matemática: perfil, producto punto, norma y similitud del coseno
-# ----------------------------------------------------------------------
 def similitud_coseno(perfil, matriz):
+    norma_perfil = np.linalg.norm(perfil)
+    if norma_perfil == 0:                               # no se puede dividir por 0
+        raise ValueError("el perfil tiene norma 0 (todos sus atributos valen 0)")
     producto_punto = matriz @ perfil                    # Σ uᵢ·cᵢ
     normas = np.linalg.norm(matriz, axis=1)             # ‖c‖
-    cos = producto_punto / (normas * np.linalg.norm(perfil))
+    cos = np.zeros(len(matriz))
+    validas = normas > 0                                # canciones con norma 0 quedan en 0
+    cos[validas] = producto_punto[validas] / (normas[validas] * norma_perfil)
     return producto_punto, normas, cos
 
 
@@ -215,8 +224,11 @@ def graficar_radar(perfil, recomendadas, archivo="radar_audiomatch.png"):
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.07), frameon=False)
     plt.tight_layout()
     ruta = CARPETA / archivo
-    plt.savefig(ruta, dpi=150)
-    print(f"\nGráfico guardado en: {ruta}")
+    try:
+        plt.savefig(ruta, dpi=150)
+        print(f"\nGráfico guardado en: {ruta}")
+    except (PermissionError, OSError) as e:
+        print(f"\nNo se pudo guardar el gráfico ({e}). Se mostrará en pantalla.")
     try:
         plt.show()
     except Exception:
@@ -238,6 +250,8 @@ def recomendar(ds, matriz, mis, top=3):
                            "(Enter = todos, ? = ver lista): ").strip()
             if genero == "?":
                 print("  " + ", ".join(generos))
+            elif len(genero) > 40:
+                print("  Texto demasiado largo (máximo 40 caracteres).")
             else:
                 break
 
@@ -271,33 +285,39 @@ def recomendar(ds, matriz, mis, top=3):
     graficar_radar(perfil, recomendadas)
 
 
-# ----------------------------------------------------------------------
-# Menú principal
-# ----------------------------------------------------------------------
 def main():
     ds, matriz = cargar_dataset()
     mis = []                                                # posiciones de "mis canciones"
-    while True:
-        print("\n===== AudioMatch =====")
-        print("1. Buscar canciones y agregarlas a mis canciones")
-        print("2. Ver mis canciones")
-        print("3. Quitar canciones de mi lista")
-        print("4. Recomendar canciones")
-        print("5. Salir")
-        opcion = input("Elige una opción: ").strip()
-        if opcion == "1":
-            buscar_y_agregar(ds, mis)
-        elif opcion == "2":
-            ver_mis_canciones(ds, mis)
-        elif opcion == "3":
-            quitar(ds, mis)
-        elif opcion == "4":
-            recomendar(ds, matriz, mis)
-        elif opcion == "5":
-            print("¡Hasta luego!")
-            break
-        else:
-            print("Opción no válida.")
+    try:
+        while True:
+            print("\n===== AudioMatch =====")
+            print("1. Buscar canciones y agregarlas a mis canciones")
+            print("2. Ver mis canciones")
+            print("3. Quitar canciones de mi lista")
+            print("4. Recomendar canciones")
+            print("5. Salir")
+            opcion = input("Elige una opción (1-5): ").strip()
+            if opcion not in {"1", "2", "3", "4", "5"}:
+                print("Opción no válida. Escribe un número del 1 al 5.")
+                continue
+            if opcion == "5":
+                print("¡Hasta luego!")
+                break
+            try:                                            # un error no cierra el programa
+                if opcion == "1":
+                    buscar_y_agregar(ds, mis)
+                elif opcion == "2":
+                    ver_mis_canciones(ds, mis)
+                elif opcion == "3":
+                    quitar(ds, mis)
+                else:
+                    recomendar(ds, matriz, mis)
+            except ValueError as e:
+                print(f"\nNo se pudo calcular: {e}.")
+            except Exception as e:
+                print(f"\nOcurrió un error inesperado ({type(e).__name__}: {e}). Intenta de nuevo.")
+    except (KeyboardInterrupt, EOFError):                   # Ctrl+C o entrada cerrada
+        print("\n\nPrograma cerrado. ¡Hasta luego!")
 
 
 if __name__ == "__main__":
